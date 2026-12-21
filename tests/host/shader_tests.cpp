@@ -1957,3 +1957,35 @@ TEST(flat_varying_overwrite) {
         CHECK_EQ(r.flatAttribs, c.expectedAttribs);
     }
 }
+
+// Fetch-only (texelFetch / textureSize) samplers get discrete texture slots
+// (kSlotFirstFetchTexture..) without consuming Metal's 16 sampler slots or
+// spilling filtered samplers into an argument buffer.
+TEST(shader_fetch_only_samplers_discrete) {
+    const bool prevArg = wmgl::limits::argumentSamplers().exchange(true);
+    std::string fs = "#version 430 core\n";
+    for (int i = 0; i < 12; ++i) fs += "uniform sampler2D s" + std::to_string(i) + ";\n";
+    for (int i = 0; i < 8; ++i) fs += "uniform sampler2D f" + std::to_string(i) + ";\n";
+    fs += "out vec4 o;\nvoid main() {\n    vec4 sum = vec4(0.0);\n";
+    for (int i = 0; i < 12; ++i) fs += "    sum += texture(s" + std::to_string(i) + ", vec2(0.5));\n";
+    for (int i = 0; i < 8; ++i) fs += "    sum += texelFetch(f" + std::to_string(i) + ", ivec2(0), 0);\n";
+    fs += "    o = sum;\n}\n";
+    LinkInput in;
+    in.shaders = {{Stage::Vertex, "#version 430 core\nin vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }\n"},
+                  {Stage::Fragment, fs}};
+    const LinkResult r = link(in);
+    wmgl::limits::argumentSamplers().store(prevArg);
+    if (!r.ok) std::fprintf(stderr, "%s\n", r.log.c_str());
+    CHECK(r.ok);
+    const std::string& msl = r.stages[static_cast<int>(Stage::Fragment)].msl;
+    CHECK(msl.find("spvDescriptorSetBuffer1") == std::string::npos);
+    int discreteSampled = 0, discreteFetch = 0;
+    for (const SamplerSlotInfo& slot : r.samplers) {
+        const int idx = slot.stageTexture[static_cast<int>(Stage::Fragment)];
+        CHECK(idx >= 0 && idx < kArgumentSamplerBase);
+        if (idx < static_cast<int>(kMaxStageSamplers)) ++discreteSampled;
+        else if (idx >= static_cast<int>(kSlotFirstFetchTexture)) ++discreteFetch;
+    }
+    CHECK_EQ(discreteSampled, 12);
+    CHECK_EQ(discreteFetch, 8);
+}
