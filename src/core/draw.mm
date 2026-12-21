@@ -1815,7 +1815,13 @@ void DrawState::prepareFeedbackTextures(LinkedProgram& program) {
             depthFeedback_ = true;
             attached = false;
         }
-        for (const Attachment& a : fb->color) attached = attached || feeds(a);
+        for (int i = 0; i < Framebuffer::kMaxColor; ++i) {
+            const int index = fb->drawBuffers[i] == GL_NONE ? -1 : static_cast<int>(fb->drawBuffers[i] - GL_COLOR_ATTACHMENT0);
+            if (index >= 0 && index < Framebuffer::kMaxColor && feeds(fb->color[index])) {
+                attached = true;
+                break;
+            }
+        }
         if (!attached || done) continue;
         sampled->uncompressed = sampled->storageDirty = true;
         if (sampled->mtl) ensureTextureStorage(ctx_, *sampled);
