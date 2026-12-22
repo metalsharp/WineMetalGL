@@ -1880,8 +1880,8 @@ uint16_t DrawState::borderVariant(LinkedProgram& program, int stage) {
     for (size_t i = 0; i < program.link.samplers.size(); ++i) {
         const shader::SamplerSlotInfo& slot = program.link.samplers[i];
         const int index = slot.stageTexture[stage];
-        // (An argument buffer's samplers get no emulation: border.h's slots are 0..15.)
-        if (index < 0 || index >= shader::kArgumentSamplerBase || slot.textureTarget < 0) continue;
+        // (An argument buffer's or fetch-only samplers get no border emulation: border.h's slots are 0..15.)
+        if (index < 0 || index >= static_cast<int>(shader::kMaxStageSamplers) || slot.textureTarget < 0) continue;
         const auto [owner, ownIndex] = samplerSource(program, i);
         const GLint unit = owner && ownIndex < owner->samplerUnits.size() ? owner->samplerUnits[ownIndex] : 0;
         if (unit < 0 || unit >= ContextState::kMaxTextureUnits) continue;
@@ -2122,7 +2122,7 @@ void DrawState::bindTextures(id<MTLRenderCommandEncoder> encoder, LinkedProgram&
             const int index = slot.stageTexture[s ? static_cast<int>(Stage::Fragment) : static_cast<int>(Stage::Vertex)];
             if (index < 0 || index >= shader::kArgumentSamplerBase) continue;  // (storageArguments binds those)
             setTexture(s, index, view);
-            setSampler(s, index, sampler);
+            if (index < static_cast<int>(shader::kMaxStageSamplers)) setSampler(s, index, sampler);
             if (slot.residency) setTexture(s, static_cast<int>(shader::kSlotFirstResidency) + index, residency);
         }
     }
@@ -3896,7 +3896,8 @@ void DrawState::bindKernelResourcesTo(Binder& binder, LinkedProgram& program, bo
         binder.texture(view, static_cast<NSUInteger>(index));
         if (program.link.samplers[i].residency)
             binder.texture(residencyTexture(used, view), shader::kSlotFirstResidency + static_cast<NSUInteger>(index));
-        binder.sampler(sampler, static_cast<NSUInteger>(index));
+        if (index < static_cast<int>(shader::kMaxStageSamplers))
+            binder.sampler(sampler, static_cast<NSUInteger>(index));
     }
     const MTLRenderStages writeStages = bindingObjectStage_ ? MTLRenderStageObject
                                         : bindingMeshStage_ ? MTLRenderStageMesh
