@@ -240,7 +240,10 @@ public:
     // counters. Metal's hazard tracking does not order those writes (texture
     // atomics in particular) before later encoders, so the encoder updates a
     // fence when it ends and every later encoder waits for it.
-    void noteShaderWrites() { shaderWrites_ = true; }
+    void noteShaderWrites(MTLRenderStages stages = MTLRenderStageVertex | MTLRenderStageFragment) {
+        shaderWrites_ = true;
+        shaderWriteStages_ |= stages;
+    }
 
     // Commits the command buffer; returns its serial (0 if nothing was recorded).
     // keepPendingClear: a pending clear stays pending (for the next command
@@ -391,6 +394,7 @@ private:
     // noteShaderWrites: set while the open encoder writes through images;
     // fenced once such an encoder ended (later encoders wait for writesFence_).
     bool shaderWrites_ = false, fenced_ = false;
+    MTLRenderStages shaderWriteStages_ = 0;
     uint64_t fenceSerial_ = 0;  // command buffer of the last fence update (it retires once that completes)
     id<MTLFence> writesFence_ = nil;
     void waitForShaderWrites(id<MTLCommandEncoder> encoder, bool render);
