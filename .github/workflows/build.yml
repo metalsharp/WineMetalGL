@@ -85,19 +85,6 @@ jobs:
       - name: Check the architecture
         run: test "$(/usr/bin/lipo -archs build/host/libwinemetalgl.dylib)" = arm64
 
-  settings-app:
-    name: WineMetalGL Settings tests
-    # MetalSharp-Wine holds a copy of this source; there the arm64 and Wine module jobs are enough.
-    if: github.repository != 'metalsharp/MetalSharp-Wine'
-    # The app's Liquid Glass needs Xcode 26's SDK, as in the release.
-    runs-on: macos-26
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-
-      - name: Run the tests
-        run: tests/settings-app/run.sh
-
   ios-core:
     name: iOS core (device and simulator, build only)
     # MetalSharp-Wine holds a copy of this source; there the arm64 and Wine module jobs are enough.
@@ -178,6 +165,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+
+      - name: Test updates on made-up bottles and prefixes
+        run: tests/settings-app/run.sh
 
       - name: Build, sign ad hoc and make the disk image
         run: |
