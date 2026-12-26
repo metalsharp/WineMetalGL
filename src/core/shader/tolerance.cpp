@@ -433,12 +433,13 @@ CompileResult compileTolerant(Stage stage, const std::string& source, std::strin
         if (kind == "not supported for this version or the enabled extensions") {
             if (name != "extraneous semicolon") return first;
             next = withoutExtraneousSemicolons(current);
-            if (next == current) {
+            // The semicolon may come from a macro, and a block whose keyword
+            // or name does ("uniform NAME(Foo) { ... };") looks like a
+            // function, whose semicolon would go: then macros are expanded.
+            if (next == current || !compile(stage, next).ok) {
                 const std::string expanded = preprocess(stage, current);
-                if (!expanded.empty()) {
-                    const std::string stripped = withoutExtraneousSemicolons(expanded);
-                    if (stripped != expanded) next = stripped;
-                }
+                const std::string stripped = withoutExtraneousSemicolons(expanded);
+                if (stripped != expanded) next = stripped;
             }
             if (next != current)
                 notes += "WARNING: 0:" + std::to_string(line) +
