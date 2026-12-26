@@ -625,4 +625,125 @@ TEST(gpu_pipeline_archive_sharding_and_reload) {
     removeTree(dir);
     ::rmdir(root.c_str());
 }
+
+namespace {
+
+// Role "<first> <count> <rounds> <hits>": draws with `count` pipelines from
+// the `first` on, `rounds` times, each with the program linked again and the
+// additions done; the last round finds at least `hits` in the archive.
+void runArchiveDrawChild(const char* role) {
+    int first = 0, count = 0, rounds = 0, wantedHits = 0;
+    CHECK_EQ(std::sscanf(role, "%d %d %d %d", &first, &count, &rounds, &wantedHits), 4);
+    gpu::Fixture fixture(64, 64, true, 41);
+    CHECK(fixture.ok);
+    if (!fixture.ok) return;
+    const GLuint vao = gpu::quad();
+    static const GLenum kFactors[10] = {GL_ZERO,      GL_ONE,
+                                        GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
+                                        GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
+                                        GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                                        GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
+    glEnable(GL_BLEND);
+    for (int round = 0; round < rounds; ++round) {
+        const GLuint prog = gpu::program("#version 410 core\nin vec2 position;\nvoid main() { gl_Position = vec4(position, 0.0, 1.0); }\n",
+                                         "#version 410 core\nout vec4 o;\nvoid main() { o = vec4(0.25, 0.5, 0.75, 1.0); }\n");
+        glUseProgram(prog);
+        unsigned long long before = 0, hits = 0;
+        wmgl_stats_counter("pipelinesArchived", &before);
+        {
+            gpu::Counters counters;
+            for (int i = first; i < first + count; ++i) {
+                glBlendFunc(kFactors[i % 10], kFactors[(i / 10) % 10]);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            glFinish();
+            hits = counters["pipelineArchiveHits"];
+        }
+        // Every pipeline is added once at most: until the additions stop.
+        unsigned long long archived = before;
+        for (int i = 0, still = 0; i < 1000 && still < 50; ++i) {
+            const unsigned long long last = archived;
+            usleep(10000);
+            wmgl_stats_counter("pipelinesArchived", &archived);
+            still = archived == last ? still + 1 : 0;
+        }
+        CHECK_EQ(archived - before, round ? 0ull : static_cast<unsigned long long>(count) - hits);
+        if (round == rounds - 1) CHECK(hits >= static_cast<unsigned long long>(wantedHits));
+        glDeleteProgram(prog);
+    }
+    glDeleteVertexArrays(1, &vao);
+    CHECK_GL();
+}
+
+}  // namespace
+
+// The shards of several processes, of a program linked again and of many
+// short runs: none is lost, repeated without end, or in the way of new ones.
+TEST(gpu_pipeline_archive_shards_shared_relinked_and_partial) {
+    if (const char* role = std::getenv("WMGL_ARCHIVE_TEST_ROLE")) {
+        runArchiveDrawChild(role);
+        return;
+    }
+
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string exe(size, '\0');
+    CHECK_EQ(_NSGetExecutablePath(exe.data(), &size), 0);
+    exe.resize(std::strlen(exe.c_str()));
+
+    char tmpTemplate[] = "/tmp/wmgl-pipe-shards-XXXXXX";
+    const char* rootPtr = ::mkdtemp(tmpTemplate);
+    CHECK(rootPtr != nullptr);
+    if (!rootPtr) return;
+    const std::string root = rootPtr, dir = root + "/instance";
+    const std::string shared = root + "/shared", relinked = root + "/relinked", partial = root + "/partial";
+    for (const std::string& d : {dir, shared, relinked, partial}) ::mkdir(d.c_str(), 0755);
+    auto run = [&](const std::string& cache, const char* role) {
+        return spawnArchiveChild(exe, cache, role, dir, {}, 0, "gpu_pipeline_archive_shards_shared_relinked_and_partial", true);
+    };
+
+    // Two processes at once, each with pipelines of its own: both are kept.
+    int results[2] = {-1, -1};
+    std::thread other([&] { results[1] = run(shared, "50 40 1 0"); });
+    results[0] = run(shared, "0 40 1 0");
+    other.join();
+    CHECK_EQ(results[0], 0);
+    CHECK_EQ(results[1], 0);
+    CHECK_EQ(run(shared, "0 40 1 40"), 0);
+    CHECK_EQ(run(shared, "50 40 1 40"), 0);
+
+    // A program linked six times in a run: its sealed shard serves the later
+    // ones, and none of its pipelines is added again.
+    CHECK_EQ(run(relinked, "0 40 6 32"), 0);
+    CHECK_EQ(listArchives(relinked).size(), size_t(2));
+
+    // More short runs than there may be shards, each with one new pipeline
+    // (copies of one shard stand in for them): new pipelines are still kept.
+    CHECK_EQ(run(partial, "0 1 1 0"), 0);
+    std::vector<std::string> one = listArchives(partial);
+    CHECK_EQ(one.size(), size_t(1));
+    const size_t at = one.empty() ? std::string::npos : one[0].find("-s0");
+    CHECK(at != std::string::npos);
+    if (at != std::string::npos) {
+        std::string bytes;
+        if (FILE* f = std::fopen((partial + "/" + one[0]).c_str(), "rb")) {
+            char buffer[65536];
+            for (size_t n; (n = std::fread(buffer, 1, sizeof(buffer), f)) > 0;) bytes.append(buffer, n);
+            std::fclose(f);
+        }
+        for (int i = 1; i < 140; ++i) {
+            const std::string name = one[0].substr(0, at + 2) + std::to_string(i) + one[0].substr(at + 3);
+            if (FILE* f = std::fopen((partial + "/" + name).c_str(), "wb")) {
+                std::fwrite(bytes.data(), 1, bytes.size(), f);
+                std::fclose(f);
+            }
+        }
+        CHECK_EQ(run(partial, "10 40 1 0"), 0);
+        CHECK(listArchives(partial).size() <= size_t(18));
+        CHECK_EQ(run(partial, "10 40 1 40"), 0);
+    }
+
+    for (const std::string& d : {dir, shared, relinked, partial}) removeTree(d);
+    ::rmdir(root.c_str());
+}
 #endif
